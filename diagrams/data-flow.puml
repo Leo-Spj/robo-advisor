@@ -1,0 +1,68 @@
+@startuml Flujo de Datos ETL - Robo-Advisor
+!theme plain
+
+title Flujo de Datos ETL/ELT - Pipeline DataOps
+
+participant "Core Bancario\n(On-Premise)" as Core
+participant "Azure Data Lake\nGen2 (Raw)" as ADL
+participant "Azure Function\nETL" as ETL
+participant "Azure Key Vault" as KV
+participant "Azure Synapse\nAnalytics" as Synapse
+participant "Azure Monitor" as Monitor
+
+autonumber
+
+== Fase 1: Extracción (Extract) ==
+Core -> ADL : 1. Envía archivos CSV/JSON\nvia ExpressRoute\n(cada 15 min)
+activate ADL
+ADL -> ADL : 2. Almacena en\ncontainer "raw"\n/year/month/day/
+
+ADL -> ETL : 3. Trigger\n(Event Grid)\nNuevo archivo detectado
+activate ETL
+
+== Fase 2: Autenticación y Validación ==
+ETL -> KV : 4. Solicita secretos\nManaged Identity
+activate KV
+KV --> ETL : 5. Retorna:\n- Synapse Connection String\n- Storage Account Key
+deactivate KV
+
+ETL -> ETL : 6. Valida esquema\ndel archivo\n(JSON Schema)
+
+alt Esquema inválido
+    ETL -> Monitor : Log ERROR\nArchivo rechazado
+    ETL --> ADL : Mueve a /error
+else Esquema válido
+    ETL -> ETL : 7. Limpieza:\n- Deduplica\n- Normaliza fechas\n- Valida tipos
+end
+
+== Fase 3: Transformación (Transform) ==
+ETL -> ETL : 8. Aplica reglas de negocio:\n- Categoriza transacciones\n- Calcula agregados\n- Enriquece con datos maestros
+
+ETL -> ADL : 9. Guarda versión\ntransformada en\ncontainer "processed"
+
+== Fase 4: Carga (Load) ==
+ETL -> Synapse : 10. COPY INTO\nFact_Transacciones
+activate Synapse
+Synapse -> Synapse : 11. Actualiza\nDim_Cliente (SCD Tipo 2)
+Synapse --> ETL : 12. Rows Affected
+deactivate Synapse
+
+ETL -> Monitor : 13. Log SUCCESS\nMétricas:\n- Rows procesados\n- Duración\n- Errores
+deactivate ETL
+
+== Fase 5: Monitoreo y Alertas ==
+Monitor -> Monitor : 14. Revisa métricas\ny thresholds
+alt Errores > 5%
+    Monitor -> Monitor : Envía alerta\na equipo DevOps
+end
+
+note over Core, Monitor
+  **DataOps Best Practices:**
+  - Versionado de datos (Data Lake path)
+  - Testing automático (schema validation)
+  - Monitoreo continuo (Azure Monitor)
+  - Rollback capability (processed folder)
+  - Idempotencia (deduplicación)
+end note
+
+@enduml

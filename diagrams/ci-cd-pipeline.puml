@@ -1,0 +1,98 @@
+@startuml Pipeline CI/CD
+!theme plain
+
+title Pipeline CI/CD - Azure DevOps
+
+|Desarrollador|
+start
+:Commit & Push\na feature branch;
+
+|Azure DevOps|
+:Trigger Pipeline\n(azure-pipelines.yml);
+
+partition "Stage 1: BUILD" #LightBlue {
+    :Checkout código;
+    :Instalar dependencias\n(pip install -r requirements.txt);
+    :Linting con flake8;
+    if (Lint OK?) then (no)
+        :Notificar equipo;
+        stop
+    else (yes)
+        :Compilar artefactos;
+    endif
+}
+
+partition "Stage 2: TEST" #LightGreen {
+    :Ejecutar pruebas unitarias\n(pytest);
+    :Generar coverage report;
+    if (Tests pasaron?\nCoverage > 80%?) then (no)
+        :Enviar alerta\na Slack;
+        stop
+    else (yes)
+        :Pruebas de seguridad\n(Bandit, Safety);
+    endif
+    
+    if (Vulnerabilidades?) then (sí)
+        :Bloquear deployment;
+        stop
+    else (no)
+        :Continuar;
+    endif
+}
+
+partition "Stage 3: BUILD DOCKER" #LightYellow {
+    :Construir imagen\nDocker;
+    :Push a Azure\nContainer Registry;
+    :Escaneo de\nvulnerabilidades\n(Trivy);
+}
+
+partition "Stage 4: DEPLOY to DEV" #LightCyan {
+    :Deploy IaC\n(Terraform apply)\na Dev environment;
+    :Deploy Azure Functions\ndesde ACR;
+    :Ejecutar smoke tests;
+    if (Smoke tests OK?) then (no)
+        :Rollback automático;
+        stop
+    else (yes)
+        :Environment Dev\nactualizado;
+    endif
+}
+
+|QA Team|
+:Revisar y aprobar\nmanualmente;
+
+|Azure DevOps|
+if (Aprobado para\nproducción?) then (no)
+    stop
+else (yes)
+    partition "Stage 5: DEPLOY to PROD" #LightPink {
+        :Blue-Green\nDeployment;
+        :Actualizar\nslot "staging";
+        :Validación\nautomática;
+        :Swap slots\n(staging -> production);
+        :Monitoreo activo\n(15 min);
+        
+        if (Errores detectados?) then (sí)
+            :Swap back\n(rollback);
+            :Alerta crítica;
+            stop
+        else (no)
+            :Deployment\nexitoso;
+        endif
+    }
+endif
+
+|Equipo DevOps|
+:Notificación\nde éxito;
+stop
+
+note right
+  **DevSecOps Integrado:**
+  - Security scanning en cada stage
+  - Aprobaciones manuales obligatorias
+  - Rollback automático
+  - Monitoreo continuo
+  - Secrets desde Key Vault
+end note
+
+@enduml

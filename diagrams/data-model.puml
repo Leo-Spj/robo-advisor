@@ -1,0 +1,115 @@
+@startuml Modelo Dimensional - Data Warehouse
+!theme plain
+
+title Modelo Dimensional Estrella - Azure Synapse Analytics
+
+entity "Fact_Transacciones" as fact {
+    * transaccion_id : BIGINT <<PK>>
+    --
+    * cliente_key : INT <<FK>>
+    * producto_key : INT <<FK>>
+    * tiempo_key : INT <<FK>>
+    * cuenta_key : INT <<FK>>
+    --
+    monto : DECIMAL(18,2)
+    saldo_posterior : DECIMAL(18,2)
+    categoria_gasto : VARCHAR(50)
+    tipo_transaccion : VARCHAR(20)
+    canal : VARCHAR(20)
+    --
+    created_at : DATETIME2
+    etl_batch_id : VARCHAR(50)
+}
+
+entity "Dim_Cliente" as dim_cliente {
+    * cliente_key : INT <<PK>>
+    --
+    cliente_id : VARCHAR(20) <<NK>>
+    nombre_completo : VARCHAR(200)
+    fecha_nacimiento : DATE
+    edad : INT
+    genero : VARCHAR(10)
+    segmento : VARCHAR(50)
+    perfil_riesgo : VARCHAR(20)
+    ingresos_estimados : DECIMAL(18,2)
+    score_crediticio : INT
+    --
+    fecha_inicio : DATE <<SCD2>>
+    fecha_fin : DATE <<SCD2>>
+    es_vigente : BIT <<SCD2>>
+    --
+    ciudad : VARCHAR(100)
+    pais : VARCHAR(50)
+}
+
+entity "Dim_Producto" as dim_producto {
+    * producto_key : INT <<PK>>
+    --
+    producto_id : VARCHAR(20) <<NK>>
+    nombre_producto : VARCHAR(100)
+    tipo_producto : VARCHAR(50)
+    categoria : VARCHAR(50)
+    tasa_interes : DECIMAL(5,2)
+    comision : DECIMAL(5,2)
+    plazo_meses : INT
+    monto_minimo : DECIMAL(18,2)
+    monto_maximo : DECIMAL(18,2)
+    --
+    es_recomendable : BIT
+}
+
+entity "Dim_Tiempo" as dim_tiempo {
+    * tiempo_key : INT <<PK>>
+    --
+    fecha : DATE
+    anio : INT
+    mes : INT
+    dia : INT
+    trimestre : INT
+    semana : INT
+    dia_semana : VARCHAR(20)
+    es_fin_semana : BIT
+    es_festivo : BIT
+    nombre_mes : VARCHAR(20)
+}
+
+entity "Dim_Cuenta" as dim_cuenta {
+    * cuenta_key : INT <<PK>>
+    --
+    cuenta_id : VARCHAR(30) <<NK>>
+    tipo_cuenta : VARCHAR(50)
+    moneda : VARCHAR(3)
+    saldo_actual : DECIMAL(18,2)
+    fecha_apertura : DATE
+    estado : VARCHAR(20)
+}
+
+fact }o--|| dim_cliente : "pertenece a"
+fact }o--|| dim_producto : "usa"
+fact }o--|| dim_tiempo : "ocurre en"
+fact }o--|| dim_cuenta : "afecta a"
+
+note right of fact
+  **Granularidad:** 
+  Una transacción individual
+  
+  **Particionado por:**
+  tiempo_key (mensual)
+  
+  **Índices:**
+  - Clustered Columnstore
+  - cliente_key, tiempo_key
+end note
+
+note left of dim_cliente
+  **SCD Tipo 2:**
+  Mantiene historial de cambios
+  en segmento y perfil_riesgo
+  
+  **Usado para:**
+  - Segmentación
+  - Recomendaciones personalizadas
+  - Análisis de evolución
+end note
+
+@enduml

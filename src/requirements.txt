@@ -1,0 +1,7 @@
+azure-functions==1.18.0
+azure-storage-file-datalake==12.14.0
+azure-identity==1.15.0
+azure-keyvault-secrets==4.7.0
+pyodbc==5.0.1
+pandas==2.1.4
+numpy==1.26.2

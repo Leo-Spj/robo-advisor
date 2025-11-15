@@ -1,0 +1,100 @@
+@startuml Arquitectura Robo-Advisor - Azure
+!define AzurePuml https://raw.githubusercontent.com/plantuml-stdlib/Azure-PlantUML/release/2-2/dist
+!includeurl AzurePuml/AzureCommon.puml
+!includeurl AzurePuml/Databases/AzureDataLake.puml
+!includeurl AzurePuml/Databases/AzureSynapseAnalytics.puml
+!includeurl AzurePuml/Compute/AzureFunction.puml
+!includeurl AzurePuml/Integration/AzureAPIManagement.puml
+!includeurl AzurePuml/Security/AzureKeyVault.puml
+!includeurl AzurePuml/Identity/AzureActiveDirectory.puml
+!includeurl AzurePuml/Storage/AzureBlobStorage.puml
+!includeurl AzurePuml/Networking/AzureExpressRoute.puml
+
+title Arquitectura Híbrida - Asesor Financiero Personalizado (Robo-Advisor)
+
+skinparam rectangle {
+    BackgroundColor<<onpremise>> LightGray
+    BackgroundColor<<cloud>> LightSkyBlue
+    BorderColor Black
+}
+
+rectangle "ON-PREMISE" <<onpremise>> {
+    database "Core Bancario\n(OLTP)" as CoreBancario {
+        [Transacciones]
+        [Cuentas]
+        [Clientes]
+    }
+}
+
+rectangle "AZURE CLOUD" <<cloud>> {
+    
+    rectangle "CAPA DE SEGURIDAD" #LightPink {
+        AzureActiveDirectory(aad, "Azure AD", "IAM & RBAC")
+        AzureKeyVault(kv, "Key Vault", "Secretos & Certificados")
+    }
+    
+    rectangle "CAPA DE DATOS" #LightYellow {
+        AzureDataLake(adls, "Data Lake Gen2", "Datos Crudos")
+        AzureSynapseAnalytics(synapse, "Synapse Analytics", "Data Warehouse\nEsquema Estrella")
+        AzureBlobStorage(blob, "Blob Storage", "Modelos ML")
+    }
+    
+    rectangle "CAPA DE PROCESAMIENTO" #LightGreen {
+        AzureFunction(etl, "Function ETL", "Orquestación\nData Pipeline")
+        AzureFunction(advisor, "Function Advisor", "Motor de\nRecomendaciones")
+        AzureFunction(ml, "Function ML Scoring", "Análisis de\nPerfiles")
+    }
+    
+    rectangle "CAPA DE SERVICIO" #LightCyan {
+        AzureAPIManagement(apim, "API Management", "Gateway Seguro\nThrottling & Auth")
+    }
+}
+
+rectangle "APLICACIÓN WEB/MÓVIL" #Lavender {
+    [Front-End Cliente]
+}
+
+' Conexiones
+AzureExpressRoute(er, "ExpressRoute", "Conexión\nPrivada")
+CoreBancario -down-> er : "Datos\nencriptados"
+er -down-> adls : "TLS 1.3"
+
+adls -right-> etl : "Trigger\nNuevos Archivos"
+etl -down-> synapse : "Carga\nTransformada"
+etl -up-> kv : "Obtiene\nsecretos BD"
+
+synapse -down-> advisor : "Consulta\nHistórico"
+blob -down-> ml : "Carga\nModelo"
+ml -right-> advisor : "Score de\nPerfil"
+
+advisor -down-> apim : "Expone\nEndpoint"
+apim -down-> [Front-End Cliente] : "HTTPS\nJSON Response"
+
+aad -[hidden]right-> kv
+kv -down-> etl : "Autenticación"
+kv -down-> advisor : "Autenticación"
+aad -down-> apim : "OAuth 2.0\nValidación"
+
+note right of synapse
+  **Modelo Dimensional:**
+  - Fact_Transacciones
+  - Dim_Cliente
+  - Dim_Producto
+  - Dim_Tiempo
+end note
+
+note left of apim
+  **Endpoints:**
+  - GET /recommendations/{userId}
+  - POST /profile/analyze
+  - GET /portfolio/{userId}
+end note
+
+note bottom of er
+  **Seguridad en Tránsito:**
+  - Encriptación TLS 1.3
+  - VPN Site-to-Site
+  - Firewall y NSG
+end note
+
+@enduml

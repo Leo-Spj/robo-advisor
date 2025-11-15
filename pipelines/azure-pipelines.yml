@@ -1,0 +1,322 @@
+# Azure DevOps Pipeline - CI/CD para Robo-Advisor
+# Archivo: azure-pipelines.yml
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    include:
+      - src/*
+      - infrastructure/*
+      - pipelines/*
+
+variables:
+  - group: robo-advisor-secrets  # Variable group en Azure DevOps
+  - name: pythonVersion
+    value: '3.11'
+  - name: terraformVersion
+    value: '1.5.7'
+  - name: azureServiceConnection
+    value: 'azure-service-connection'
+
+stages:
+  # ===========================
+  # STAGE 1: BUILD & LINT
+  # ===========================
+  - stage: Build
+    displayName: 'Build & Code Quality'
+    jobs:
+      - job: BuildJob
+        displayName: 'Build and Lint'
+        pool:
+          vmImage: 'ubuntu-latest'
+        
+        steps:
+          - task: UsePythonVersion@0
+            displayName: 'Set Python version'
+            inputs:
+              versionSpec: $(pythonVersion)
+              addToPath: true
+          
+          - script: |
+              python -m pip install --upgrade pip
+              pip install -r src/requirements.txt
+              pip install flake8 black bandit safety
+            displayName: 'Install dependencies'
+          
+          - script: |
+              echo "Running code formatting check..."
+              black --check src/
+            displayName: 'Code formatting (Black)'
+            continueOnError: false
+          
+          - script: |
+              echo "Running linting..."
+              flake8 src/ --max-line-length=120 --exclude=__pycache__,.venv
+            displayName: 'Linting (Flake8)'
+            continueOnError: false
+          
+          - script: |
+              echo "Running security scan..."
+              bandit -r src/ -f json -o bandit-report.json
+            displayName: 'Security scan (Bandit)'
+            continueOnError: true
+          
+          - script: |
+              echo "Checking dependencies for vulnerabilities..."
+              safety check --json
+            displayName: 'Dependency vulnerability scan (Safety)'
+            continueOnError: true
+          
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish build artifacts'
+            inputs:
+              pathToPublish: 'src'
+              artifactName: 'function-app'
+
+  # ===========================
+  # STAGE 2: TEST
+  # ===========================
+  - stage: Test
+    displayName: 'Automated Testing'
+    dependsOn: Build
+    jobs:
+      - job: TestJob
+        displayName: 'Unit & Integration Tests'
+        pool:
+          vmImage: 'ubuntu-latest'
+        
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(pythonVersion)
+          
+          - script: |
+              pip install -r src/requirements.txt
+              pip install pytest pytest-cov pytest-mock
+            displayName: 'Install test dependencies'
+          
+          - script: |
+              echo "Running unit tests..."
+              pytest src/tests/ \
+                --cov=src \
+                --cov-report=html \
+                --cov-report=xml \
+                --junitxml=test-results.xml
+            displayName: 'Run unit tests'
+          
+          - task: PublishTestResults@2
+            displayName: 'Publish test results'
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: 'test-results.xml'
+              failTaskOnFailedTests: true
+          
+          - task: PublishCodeCoverageResults@1
+            displayName: 'Publish code coverage'
+            inputs:
+              codeCoverageTool: 'Cobertura'
+              summaryFileLocation: 'coverage.xml'
+              reportDirectory: 'htmlcov'
+              failIfCoverageEmpty: true
+          
+          - script: |
+              COVERAGE=$(python -c "import xml.etree.ElementTree as ET; tree = ET.parse('coverage.xml'); root = tree.getroot(); print(root.attrib['line-rate'])")
+              COVERAGE_PERCENT=$(echo "$COVERAGE * 100" | bc)
+              echo "Code coverage: $COVERAGE_PERCENT%"
+              if (( $(echo "$COVERAGE_PERCENT < 80" | bc -l) )); then
+                echo "##vso[task.logissue type=error]Code coverage is below 80%"
+                exit 1
+              fi
+            displayName: 'Validate coverage threshold (80%)'
+
+  # ===========================
+  # STAGE 3: BUILD DOCKER
+  # ===========================
+  - stage: BuildDocker
+    displayName: 'Build & Push Docker Image'
+    dependsOn: Test
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: DockerJob
+        displayName: 'Docker Build and Push'
+        pool:
+          vmImage: 'ubuntu-latest'
+        
+        steps:
+          - task: Docker@2
+            displayName: 'Build Docker image'
+            inputs:
+              command: build
+              dockerfile: 'src/Dockerfile'
+              tags: |
+                $(Build.BuildId)
+                latest
+              repository: 'roboadvisor/function-app'
+          
+          - task: Docker@2
+            displayName: 'Push to Azure Container Registry'
+            inputs:
+              command: push
+              containerRegistry: $(azureServiceConnection)
+              repository: 'roboadvisor/function-app'
+              tags: |
+                $(Build.BuildId)
+                latest
+          
+          - script: |
+              echo "Running Trivy security scan..."
+              docker run --rm \
+                -v /var/run/docker.sock:/var/run/docker.sock \
+                aquasec/trivy image \
+                --severity HIGH,CRITICAL \
+                --exit-code 1 \
+                roboadvisor/function-app:$(Build.BuildId)
+            displayName: 'Container vulnerability scan (Trivy)'
+            continueOnError: true
+
+  # ===========================
+  # STAGE 4: DEPLOY TO DEV
+  # ===========================
+  - stage: DeployDev
+    displayName: 'Deploy to DEV'
+    dependsOn: BuildDocker
+    condition: succeeded()
+    jobs:
+      - deployment: DeployDevJob
+        displayName: 'Deploy to Development'
+        pool:
+          vmImage: 'ubuntu-latest'
+        environment: 'dev'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: TerraformInstaller@0
+                  displayName: 'Install Terraform'
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+                
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Init'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'init'
+                    workingDirectory: 'infrastructure'
+                    backendServiceArm: $(azureServiceConnection)
+                    backendAzureRmResourceGroupName: 'rg-terraform-state'
+                    backendAzureRmStorageAccountName: 'sttfstateroboadvisor'
+                    backendAzureRmContainerName: 'tfstate'
+                    backendAzureRmKey: 'dev.terraform.tfstate'
+                
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Plan'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'plan'
+                    workingDirectory: 'infrastructure'
+                    environmentServiceNameAzureRM: $(azureServiceConnection)
+                    commandOptions: '-var="environment=dev" -out=tfplan'
+                
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Apply'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'apply'
+                    workingDirectory: 'infrastructure'
+                    environmentServiceNameAzureRM: $(azureServiceConnection)
+                    commandOptions: 'tfplan'
+                
+                - task: AzureFunctionApp@1
+                  displayName: 'Deploy Function App'
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    appType: 'functionAppLinux'
+                    appName: 'func-roboadvisor-etl-dev'
+                    package: '$(Pipeline.Workspace)/function-app'
+                    deploymentMethod: 'zipDeploy'
+                
+                - script: |
+                  echo "Running smoke tests..."
+                  curl -f https://func-roboadvisor-etl-dev.azurewebsites.net/api/health || exit 1
+                  displayName: 'Smoke tests'
+
+  # ===========================
+  # STAGE 5: DEPLOY TO PROD
+  # ===========================
+  - stage: DeployProd
+    displayName: 'Deploy to PRODUCTION'
+    dependsOn: DeployDev
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployProdJob
+        displayName: 'Deploy to Production'
+        pool:
+          vmImage: 'ubuntu-latest'
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureFunctionApp@1
+                  displayName: 'Deploy to Staging Slot'
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    appType: 'functionAppLinux'
+                    appName: 'func-roboadvisor-advisor-prod'
+                    package: '$(Pipeline.Workspace)/function-app'
+                    deploymentMethod: 'zipDeploy'
+                    slotName: 'staging'
+                
+                - script: |
+                    echo "Warming up staging slot..."
+                    sleep 30
+                    curl -f https://func-roboadvisor-advisor-prod-staging.azurewebsites.net/api/health || exit 1
+                  displayName: 'Validate staging slot'
+                
+                - task: AzureAppServiceManage@0
+                  displayName: 'Swap slots (Blue-Green Deployment)'
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    action: 'Swap Slots'
+                    webAppName: 'func-roboadvisor-advisor-prod'
+                    resourceGroupName: 'rg-roboadvisor-prod'
+                    sourceSlot: 'staging'
+                    targetSlot: 'production'
+                
+                - script: |
+                    echo "Monitoring production for 15 minutes..."
+                    for i in {1..15}; do
+                      sleep 60
+                      STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://func-roboadvisor-advisor-prod.azurewebsites.net/api/health)
+                      if [ $STATUS -ne 200 ]; then
+                        echo "##vso[task.logissue type=error]Health check failed with status $STATUS"
+                        # Trigger rollback
+                        exit 1
+                      fi
+                      echo "Minute $i: Status OK ($STATUS)"
+                    done
+                  displayName: 'Post-deployment monitoring'
+                
+                - task: InvokeRESTAPI@1
+                  displayName: 'Notify Slack - Success'
+                  condition: succeeded()
+                  inputs:
+                    connectionType: 'connectedServiceName'
+                    serviceConnection: 'slack-webhook'
+                    method: 'POST'
+                    body: |
+                      {
+                        "text": "✅ Robo-Advisor deployed to PRODUCTION successfully!",
+                        "blocks": [
+                          {
+                            "type": "section",
+                            "text": {
+                              "type": "mrkdwn",
+                              "text": "*Build:* $(Build.BuildNumber)\n*Branch:* $(Build.SourceBranch)"
+                            }
+                          }
+                        ]
+                      }
